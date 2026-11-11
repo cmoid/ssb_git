@@ -144,6 +144,12 @@ survive, as conflict branches named `refs/heads/%<update id>/<branch>`. A
 push on top of them resolves the conflict, and keeps the other side as an
 explicit branch so that no commit is lost.
 
+**HEAD** is `refs/heads/master` if the repo has it, else
+`refs/heads/main`, else the branch git-ssb would pick, else the first
+branch. git-ssb itself falls back to
+whichever ref the newest push named last, which in a repo without
+`master` can be a tag, so a clone would land on a detached HEAD.
+
 **Issues and pull requests** are messages filed against the repo
 (`issue`, `pull-request`), their comments ordinary posts in their thread.
 Whether one is open is decided by `issue-edit` messages and by pushes. A

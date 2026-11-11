@@ -229,15 +229,40 @@ code_change(_OldVsn, State, _Extra) -> {ok, State}.
 %%%===================================================================
 
 %% A repo's refs, its own followed by those inherited from its upstream
-%% chain (unique by name), and its own HEAD.
+%% chain (unique by name), and the branch HEAD names (branch_head/2).
 repo_refs(Repo) ->
     case own(Repo) of
         {ok, #{head := Head} = Own} ->
             Chain = upstreams(Repo, #{Repo => true}),
             Ups = [U || {ok, U} <- [own(R) || R <- Chain]],
-            {ok, (ssb_git_fold:refs(Own, Ups))#{head => Head}};
+            #{refs := Refs} = Folded = ssb_git_fold:refs(Own, Ups),
+            {ok, Folded#{head => branch_head(Head, Refs)}};
         Err ->
             Err
+    end.
+
+%% HEAD as a clone should check it out.  git-ssb's merge makes HEAD
+%% refs/heads/master when that exists and otherwise the LAST ref in fold
+%% order, so in a repo without master it is whatever the newest push
+%% happened to name last: a tag, or a feature branch, changing from push
+%% to push.  The fold keeps git-ssb's answer (fold-diff tests it); this
+%% is where it is corrected: master, then main, then the fold's choice if
+%% it is a branch, then the first branch, conflict branches
+%% (refs/heads/%<update id>/...) last.  No branch at all leaves the
+%% fold's choice.
+branch_head(Head, Refs) ->
+    Branches = [N || {<<"refs/heads/", _/binary>> = N, _} <- Refs],
+    {Conflicts, Plain} =
+        lists:partition(fun(<<"refs/heads/%", _/binary>>) -> true;
+                           (_) -> false
+                        end, Branches),
+    Named = [B || B <- [~"refs/heads/master", ~"refs/heads/main"],
+                  lists:member(B, Plain)],
+    case {Named, lists:member(Head, Branches), Plain ++ Conflicts} of
+        {[B | _], _, _}  -> B;
+        {[], true, _}    -> Head;
+        {[], false, [B | _]} -> B;
+        {[], false, []}  -> Head
     end.
 
 own(Repo) ->
@@ -422,5 +447,27 @@ object_roundtrip_test() ->
     Msg = update([{~"refs", {[{~"refs/heads/master", ~"abc"}]}}]),
     {[_, _, _, _, Bin], _} = rows(Msg),
     ?assertEqual(ssb_git_fold:object(Msg), binary_to_term(Bin)).
+
+branch_head_test_() ->
+    T = ~"refs/tags/v0.3.0", Main = ~"refs/heads/main",
+    Master = ~"refs/heads/master", F = ~"refs/heads/feature",
+    C = ~"refs/heads/%u.sha256/main",
+    R = fun(Names) -> [{N, ~"abc"} || N <- Names] end,
+    [%% the erlbutt case: main pushed, then a tag last -> main, not the tag
+     ?_assertEqual(Main, branch_head(T, R([Main, T]))),
+     %% master wins whatever the fold chose
+     ?_assertEqual(Master, branch_head(F, R([F, Main, Master]))),
+     %% main beats a feature branch the fold picked
+     ?_assertEqual(Main, branch_head(F, R([Main, F]))),
+     %% no master/main: the fold's branch stands
+     ?_assertEqual(F, branch_head(F, R([~"refs/heads/dev", F, T]))),
+     %% fold chose a tag: first plain branch, conflict branches after
+     ?_assertEqual(F, branch_head(T, R([C, F, T]))),
+     ?_assertEqual(C, branch_head(T, R([C, T]))),
+     %% a conflict copy of main is not main
+     ?_assertEqual(F, branch_head(F, R([C, F]))),
+     %% no branches at all, or no refs: the fold's choice
+     ?_assertEqual(T, branch_head(T, R([T]))),
+     ?_assertEqual(Master, branch_head(Master, []))].
 
 -endif.
