@@ -27,7 +27,7 @@
 ;; A repo buffer:
 ;;   i  issues     P  pull requests     N  new issue     R  new pull request
 ;;   w  copy the repo's ssb:// URL      C  clone it
-;;   RET / t on a push  open its message as a thread
+;;   RET on a release  open it      RET / t on a push  open it as a thread
 ;;   f  browse the feed of the author at point
 ;;
 ;; An issue list:
@@ -36,6 +36,13 @@
 ;; An issue or pull request:
 ;;   r  comment     x  close or reopen     o  check out a pull request
 ;;   t  the comment thread in maxbutt's thread view   f  author's feed
+;;
+;; A release:
+;;   d  download the asset at point (or choose one)
+;;   x  withdraw or reinstate it (yours only)
+;;   w  copy its message id     f  author's feed     t  its thread
+;;
+;; Releases are published from the command line: git ssb release.
 ;;
 ;; Compose buffers send with C-c C-c and cancel with C-c C-k.
 ;;
@@ -172,6 +179,7 @@ Only the repo's author's names count (see `ssb-git--insert-names')."
 (defvar-local ssb-git--repo nil
   "The repo this buffer shows: a node map.")
 (defvar-local ssb-git--issue nil "The issue this buffer shows: a node map.")
+(defvar-local ssb-git--release nil "The release this buffer shows: a node map.")
 
 ;;; Repos
 
@@ -275,6 +283,19 @@ ID is a git-repo message id, with or without the ssb:// prefix."
                                   (propertize (format "   conflicts with %s" conflict)
                                               'face 'warning)
                                 "")))))))
+      (when-let* ((releases (ssb-git--get r 'releases)))
+        (insert "\n" (propertize "Releases" 'face 'bold) "\n")
+        (dolist (rel releases)
+          (let ((start (point)))
+            (insert (format "  %-12s %s  %s%s\n"
+                            (ssb-git--str (ssb-git--get rel 'tag))
+                            (ssb-git--date (ssb-git--get rel 'ts))
+                            (ssb-git--asset-count rel)
+                            (ssb-git--withdrawn-label rel)))
+            (add-text-properties start (point)
+                                 (list 'ssb-key (ssb-git--get rel 'id)
+                                       'ssb-git-release (ssb-git--get rel 'id)
+                                       'ssb-author (ssb-git--get rel 'author))))))
       (insert "\n" (propertize "Recent pushes" 'face 'bold) "\n")
       (dolist (u (ssb-git--get r 'updates))
         (let ((start (point)))
@@ -368,11 +389,18 @@ ID is a git-repo message id, with or without the ssb:// prefix."
   (define-key map (kbd "R")   #'ssb-git-new-pull-request)
   (define-key map (kbd "w")   #'ssb-git-copy-url)
   (define-key map (kbd "C")   #'ssb-git-clone)
-  (define-key map (kbd "RET") #'ssb-show-thread)
+  (define-key map (kbd "RET") #'ssb-git-visit)
   (define-key map (kbd "t")   #'ssb-show-thread)
   (define-key map (kbd "f")   #'ssb-browse-author-feed)
   (define-key map (kbd "n")   #'ssb-git-next-item)
   (define-key map (kbd "p")   #'ssb-git-prev-item))
+
+(defun ssb-git-visit ()
+  "Open the release at point, or the push at point as a thread."
+  (interactive)
+  (if-let* ((rel (get-text-property (point) 'ssb-git-release)))
+      (ssb-git-release rel)
+    (call-interactively #'ssb-show-thread)))
 
 (defun ssb-git-next-item ()
   "Move to the next push, comment or change."
@@ -596,6 +624,199 @@ ID is a git-repo message id, with or without the ssb:// prefix."
   (let ((id (ssb-git--issue-id)))
     (erl-rpc #'ssb--display-thread (list id) ssb-node 'maxbutt 'thread
              (list (ssb-git--bin id)))))
+
+;;; Releases
+
+(defun ssb-git--size (n)
+  "N bytes, briefly."
+  (cond ((not (numberp n)) "")
+        ((>= n 1048576) (format "%.1f MB" (/ n 1048576.0)))
+        ((>= n 1024) (format "%.1f KB" (/ n 1024.0)))
+        (t (format "%d B" n))))
+
+(defun ssb-git--asset-count (rel)
+  (pcase (length (ssb-git--get rel 'assets))
+    (0 "no assets")
+    (1 "1 asset")
+    (n (format "%d assets" n))))
+
+(defun ssb-git--withdrawn-label (rel)
+  "\"  withdrawn: REASON\" for a withdrawn release, else \"\"."
+  (if (ssb-git--true (ssb-git--get rel 'withdrawn))
+      (propertize (if-let* ((why (ssb-git--str (ssb-git--get rel 'reason))))
+                      (format "   withdrawn: %s" why)
+                    "   withdrawn")
+                  'face 'warning)
+    ""))
+
+(defun ssb-git--asset-line (a)
+  (format "%-44s %-14s %9s"
+          (ssb-git--str (ssb-git--get a 'name))
+          (or (ssb-git--str (ssb-git--get a 'platform)) "")
+          (ssb-git--size (ssb-git--get a 'length))))
+
+;;;###autoload
+(defun ssb-git-release (id)
+  "Show release ID: its notes, assets and changes."
+  (interactive "sRelease (%…): ")
+  (ssb-git--call 'release (list (ssb-git--bin (string-trim id)))
+                 (lambda (reply) (ssb-git--show-release (ssb-git--ok reply)))))
+
+(defun ssb-git--show-release (rel)
+  (ssb-git--with-buffer (format "*ssb-git release %s*" (ssb-git--str (ssb-git--get rel 'tag)))
+      #'ssb-git-release-mode
+    (setq ssb-git--release rel)
+    (let ((start (point)))
+      (insert (propertize (or (ssb-git--str (ssb-git--get rel 'title))
+                              (ssb-git--str (ssb-git--get rel 'tag)))
+                          'face 'bold)
+              "\n")
+      (insert (format "release %s, %s" (ssb-git--str (ssb-git--get rel 'tag))
+                      (ssb-git--date (ssb-git--get rel 'ts)))
+              (ssb-git--withdrawn-label rel)
+              (if (ssb-git--true (ssb-git--get rel 'counted)) ""
+                (propertize "   (not counted: not the repo's author)" 'face 'shadow))
+              "\n")
+      (ssb-git--insert-author rel "by ")
+      (insert "of " (ssb-git--url (ssb-git--get rel 'repo)) "\n")
+      (insert (format "commit %s" (ssb-git--get rel 'commit_sha1))
+              (if-let* ((tag (ssb-git--get rel 'tag_sha1))) (format ", tag object %s" tag) "")
+              "\n")
+      (add-text-properties start (point) (list 'ssb-key (ssb-git--get rel 'id))))
+    (when-let* ((text (ssb-git--str (ssb-git--get rel 'text))))
+      (insert "\n" text (if (string-suffix-p "\n" text) "" "\n")))
+    (insert "\n" (propertize "Assets" 'face 'bold) "\n")
+    (let ((assets (ssb-git--get rel 'assets)))
+      (if (null assets)
+          (insert "  (none yet)\n")
+        (dolist (a assets)
+          (let ((s (point)))
+            (insert "  " (ssb-git--asset-line a) "\n")
+            (put-text-property s (point) 'ssb-git-asset (ssb-git--str (ssb-git--get a 'name)))))))
+    ;; Everything published for the release beyond what is current now:
+    ;; replaced assets, other feeds' assets, and every edit.
+    (let* ((key (lambda (a) (cons (ssb-git--get a 'msg) (ssb-git--get a 'name))))
+           (current (mapcar key (ssb-git--get rel 'assets)))
+           (others (seq-remove (lambda (a) (member (funcall key a) current))
+                               (ssb-git--get rel 'all_assets)))
+           (edits (ssb-git--get rel 'edits)))
+      (when (or others edits)
+        (insert "\n" (propertize "Changes" 'face 'bold) "\n")
+        (dolist (a others)
+          (let ((s (point)))
+            (insert (format "  %s  asset %s  %s\n"
+                            (ssb-git--date (ssb-git--get a 'ts))
+                            (ssb-git--str (ssb-git--get a 'name))
+                            (propertize (if (ssb-git--true (ssb-git--get a 'counted))
+                                            "(replaced by a later one)"
+                                          "(not counted: not the release's author)")
+                                        'face 'shadow)))
+            (add-text-properties s (point) (list 'ssb-key (ssb-git--get a 'msg)
+                                                 'ssb-author (ssb-git--get a 'author)))))
+        (dolist (e edits)
+          (let ((s (point))
+                (w (ssb-git--get e 'withdrawn)))
+            (insert (format "  %s  %-18s %s%s\n"
+                            (ssb-git--date (ssb-git--get e 'ts))
+                            (truncate-string-to-width (ssb-git--who e) 18)
+                            (string-join
+                             (delq nil (list (cond ((eq w 'true)
+                                                    (if-let* ((why (ssb-git--str (ssb-git--get e 'reason))))
+                                                        (format "withdrew it: %s" why)
+                                                      "withdrew it"))
+                                                   ((eq w 'false) "reinstated it"))
+                                             (and (ssb-git--get e 'title) "retitled it")
+                                             (and (ssb-git--get e 'text) "replaced the notes")))
+                             ", ")
+                            (if (ssb-git--true (ssb-git--get e 'counted)) ""
+                              (propertize "   (not counted: not the release's author)"
+                                          'face 'shadow))))
+            (add-text-properties s (point) (list 'ssb-key (ssb-git--get e 'msg)
+                                                 'ssb-author (ssb-git--get e 'author)))))))
+    (setq header-line-format
+          (substitute-command-keys
+           "\\<ssb-git-release-mode-map> \\[ssb-git-download-asset] download  \\[ssb-git-toggle-withdrawn] withdraw/reinstate  \\[ssb-git-copy-release-id] copy id  \\[revert-buffer] refresh"))
+    (goto-char (point-min))))
+
+(define-derived-mode ssb-git-release-mode special-mode "SSB-Git-Release"
+  "A release of a git repo on SSB.
+\\{ssb-git-release-mode-map}"
+  (setq-local revert-buffer-function
+              (lambda (&rest _) (ssb-git-release (ssb-git--get ssb-git--release 'id)))))
+
+(defun ssb-git--release-id ()
+  (or (ssb-git--get ssb-git--release 'id) (user-error "Not in a release buffer")))
+
+(defun ssb-git-copy-release-id ()
+  "Copy this release's message id."
+  (interactive)
+  (let ((id (ssb-git--release-id)))
+    (kill-new id)
+    (message "Copied %s" id)))
+
+(defun ssb-git-download-asset (name dir)
+  "Download this release's asset NAME into DIR, checked against the release.
+On an asset line, NAME is that asset; elsewhere it is asked for.  The
+download runs `git ssb release download', which fetches the pieces the
+node lacks from its peers and checks the length and sha256 before
+writing the file."
+  (interactive
+   (let* ((rel ssb-git--release)
+          (names (mapcar (lambda (a) (ssb-git--str (ssb-git--get a 'name)))
+                         (ssb-git--get rel 'assets))))
+     (unless names (user-error "This release has no assets"))
+     (list (or (get-text-property (point) 'ssb-git-asset)
+               (if (cdr names) (completing-read "Asset: " names nil t) (car names)))
+           (read-directory-name "Download into: " nil nil nil))))
+  (let* ((rel ssb-git--release)
+         (withdrawn (ssb-git--true (ssb-git--get rel 'withdrawn))))
+    (when (and withdrawn
+               (not (y-or-n-p (format "%s was withdrawn%s.  Download it anyway? "
+                                      (ssb-git--str (ssb-git--get rel 'tag))
+                                      (if-let* ((why (ssb-git--str (ssb-git--get rel 'reason))))
+                                          (format " (%s)" why) "")))))
+      (user-error "Not downloaded"))
+    (ssb-git--run-git (append (list "ssb" "release" "download"
+                                    (ssb-git--url (ssb-git--get rel 'repo))
+                                    (ssb-git--str (ssb-git--get rel 'tag))
+                                    "--name" name "--dir" (expand-file-name dir))
+                              (and withdrawn (list "--force")))
+                      default-directory
+                      (format "Downloaded %s into %s" name dir))))
+
+(defun ssb-git-toggle-withdrawn (reason)
+  "Withdraw this release, giving REASON, or reinstate it if withdrawn.
+Only your own releases: nobody else's withdrawal counts.  A withdrawal
+does not change the notes, and reinstating clears the reason."
+  (interactive
+   (let ((rel ssb-git--release))
+     (unless (ssb-git--true (ssb-git--get rel 'mine))
+       (user-error "Not your release; only its author's withdrawal counts"))
+     (list (unless (ssb-git--true (ssb-git--get rel 'withdrawn))
+             (read-string "Reason for withdrawing (optional): ")))))
+  (let* ((rel ssb-git--release)
+         (id (ssb-git--release-id))
+         (withdraw (not (ssb-git--true (ssb-git--get rel 'withdrawn))))
+         (tag (ssb-git--str (ssb-git--get rel 'tag))))
+    (when (y-or-n-p (format "%s %s? " (if withdraw "Withdraw" "Reinstate") tag))
+      (ssb-git--call 'set_withdrawn
+                     (list (ssb-git--bin id) (if withdraw 'true 'false)
+                           (if (and withdraw reason (not (string= reason "")))
+                               (ssb-git--bin reason)
+                             'nil))
+                     (lambda (reply)
+                       (ssb-git--ok reply)
+                       (message "%s %s" (if withdraw "Withdrew" "Reinstated") tag)
+                       (ssb-git-release id))))))
+
+(let ((map ssb-git-release-mode-map))
+  (define-key map (kbd "d") #'ssb-git-download-asset)
+  (define-key map (kbd "x") #'ssb-git-toggle-withdrawn)
+  (define-key map (kbd "w") #'ssb-git-copy-release-id)
+  (define-key map (kbd "t") #'ssb-show-thread)
+  (define-key map (kbd "f") #'ssb-browse-author-feed)
+  (define-key map (kbd "n") #'ssb-git-next-item)
+  (define-key map (kbd "p") #'ssb-git-prev-item))
 
 ;;; New issues and pull requests
 

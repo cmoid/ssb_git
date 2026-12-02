@@ -15,8 +15,9 @@
 
 -include_lib("ssb/include/ssb.hrl").
 
--export([repos/1, repo/1, issues/3, issue/1,
-         new_issue/3, new_pull_request/6, set_open/2, comment/2]).
+-export([repos/1, repo/1, issues/3, issue/1, release/1,
+         new_issue/3, new_pull_request/6, set_open/2, comment/2,
+         set_withdrawn/3]).
 
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
@@ -81,6 +82,8 @@ repo(Id) when is_binary(Id) ->
                                               error      -> nil
                                           end} || {N, H} <- Refs],
                    updates => recent_updates(Id),
+                   releases => [release_summary(R)
+                                || R <- ssb_git_releases:releases(Id, counted)],
                    open_issues => OI, open_prs => OP}};
         _ ->
             {error, not_found}
@@ -172,6 +175,46 @@ comment_entry(Key, Depth) ->
             error
     end.
 
+%% One release: its notes, the assets that count now, and every asset
+%% and edit anyone published for it, each marked counted or not.  mine:
+%% whether this node's feed can withdraw or reinstate it.
+release(Id) when is_binary(Id) ->
+    case ssb_git_releases:release(Id) of
+        {ok, #{assets := All, edits := Edits} = R} ->
+            {ok, (release_summary(R))#{
+                   text => absent(maps:get(text, R)),
+                   commit_sha1 => maps:get(commit_sha1, R),
+                   tag_sha1 => absent(maps:get(tag_sha1, R)),
+                   update => absent(maps:get(update, R)),
+                   counted => maps:get(counted, R),
+                   mine => maps:get(author, R) =:= keys:pub_key_disp(),
+                   all_assets => [asset(A) || A <- All],
+                   edits => [#{msg => M, author => A, author_name => name(A),
+                               ts => Ts, withdrawn => absent(W),
+                               reason => absent(maps:get(reason, E, undefined)),
+                               title => absent(T), text => absent(X),
+                               counted => C}
+                             || #{msg := M, author := A, ts := Ts, withdrawn := W,
+                                  title := T, text := X, counted := C} = E <- Edits]}};
+        Err ->
+            Err
+    end;
+release(_) ->
+    {error, not_found}.
+
+release_summary(#{author := A, current := Current} = R) ->
+    #{id => maps:get(id, R), repo => maps:get(repo, R), tag => maps:get(tag, R),
+      title => absent(maps:get(title, R)), author => A, author_name => name(A),
+      ts => maps:get(ts, R), withdrawn => maps:get(withdrawn, R),
+      reason => absent(maps:get(reason, R)),
+      assets => [asset(X) || X <- Current]}.
+
+asset(A) ->
+    #{name => maps:get(name, A), platform => absent(maps:get(platform, A)),
+      length => maps:get(length, A), sha256 => maps:get(sha256, A),
+      msg => maps:get(msg, A), author => maps:get(author, A),
+      ts => maps:get(ts, A), counted => maps:get(counted, A)}.
+
 summary(#{author := A} = I) ->
     Fields = maps:with([id, kind, repo, author, ts, title, open, merged,
                         branch, head_repo, head_branch], I),
@@ -236,6 +279,24 @@ comment(Id, Text) when is_binary(Id), is_binary(Text) ->
            end,
     publish({[{~"type", ~"post"}, {~"root", Id}, {~"branch", [Id]},
               {~"text", Text}, {~"issue", Id}] ++ Repo}).
+
+%% Withdraw (true, with a Reason or nil) or reinstate (false) a release.
+%% Only its author's edit counts (ssb_git_releases), so anyone else's is
+%% refused here rather than published to no effect.  The notes are never
+%% touched.
+set_withdrawn(Id, Withdrawn, Reason) when is_binary(Id), is_boolean(Withdrawn) ->
+    Me = keys:pub_key_disp(),
+    case ssb_git_releases:release(Id) of
+        {ok, #{author := Me}} ->
+            publish({[{~"type", ~"git-release-edit"}, {~"release", Id},
+                      {~"withdrawn", Withdrawn}]
+                     ++ [{~"reason", Reason}
+                         || Withdrawn, is_binary(Reason), Reason =/= <<>>]});
+        {ok, _} ->
+            {error, not_your_release};
+        Err ->
+            Err
+    end.
 
 %%%===================================================================
 %%% Internal

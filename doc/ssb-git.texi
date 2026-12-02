@@ -15,7 +15,7 @@ Copyright @copyright{} 2026 Commonwealth of Scuttlebutt.
 
 @titlepage
 @title ssb-git User Manual
-@subtitle Git repos, issues and pull requests on SSB, in Emacs
+@subtitle Git repos, issues, pull requests and releases on SSB, in Emacs
 @author Charles Moid
 @page
 @vskip 0pt plus 1filll
@@ -34,8 +34,8 @@ Copyright @copyright{} 2026 Commonwealth of Scuttlebutt.
 
 @ifinfo
 ssb-git is the forge half of ssb_git, for Emacs: the repos your erlbutt
-node knows, a repo's branches and pushes, and its issues and pull
-requests.  Git itself is used as usual; @xref{Git on SSB}.
+node knows, a repo's branches, pushes and releases, and its issues and
+pull requests.  Git itself is used as usual; @xref{Git on SSB}.
 @end ifinfo
 
 @menu
@@ -44,6 +44,7 @@ requests.  Git itself is used as usual; @xref{Git on SSB}.
 * Git on SSB::
 * Repos::
 * Issues and Pull Requests::
+* Releases::
 * Composing::
 * Whose Word Counts::
 * Customization::
@@ -73,6 +74,13 @@ Issues and Pull Requests
 * Closing and Reopening::       Changing an issue's state.
 * Checking Out a Pull Request:: Its branch, in a clone of yours.
 
+Releases
+
+* Publishing a Release::        From the command line.
+* A Release::                   Its notes, assets and changes.
+* Downloading::                 An asset, checked against the release.
+* Withdrawing::                 And reinstating.
+
 @end detailmenu
 @end menu
 
@@ -88,8 +96,9 @@ can be cloned, pushed to and discussed again.
 The plugin has two front ends.  Git is one: @command{git clone},
 @command{git fetch} and @command{git push} work on @code{ssb://} URLs.
 ssb-git is the other, for everything git has no word for: browsing the
-repos the node holds, reading a repo's pushes, and filing, reading,
-commenting on and closing issues and pull requests.
+repos the node holds, reading a repo's pushes, filing, reading,
+commenting on and closing issues and pull requests, and reading,
+downloading and withdrawing releases.
 
 ssb-git does not run git for you, beyond a clone and checking out a
 pull request.  Commit, branch and push however you already do; Emacs's
@@ -203,6 +212,9 @@ your own repos: a name for someone else's would not count
 @item git ssb repos [--mine | --author @var{feed}]
 List the repos the node knows.  A name in brackets is one someone other
 than the repo's author gave it.
+
+@item git ssb release @dots{}
+Publish, list, download and withdraw releases.  @xref{Releases}.
 @end table
 
 A push closes the issues it fixes, as git-ssb's did: a commit it adds to
@@ -476,6 +488,187 @@ the pull request's branch tip into the repo's @code{HEAD} branch marks
 it merged, as git-ssb's did; like any change of state, that counts when
 the pusher is the repo's owner or the pull request's author.
 
+@node Releases
+@chapter Releases
+
+A release is a tag of a repo with files attached: builds for each
+platform, a source tarball, a manual.  On SSB it is a
+@code{git-release} message from the repo's author, and its files are
+blobs.  git-ssb had no releases; these are ssb_git's own.
+
+A release differs from one on a forge in three ways:
+
+@itemize @bullet
+@item
+It is pinned by hash.  It names the tag, the tag object and the commit,
+so a tag that moves later does not move the release.
+
+@item
+Its files verify themselves.  The release names every piece of every
+file by its sha256, and the release is signed by its author's feed, so
+anyone who knows the repo can check a download against the author's key
+with no checksum file or separate signing key.
+
+@item
+Its files spread like everything else.  A node fetches the blobs the
+messages it holds name, so the repo's followers hold copies of a release
+and serve it.
+@end itemize
+
+In a repo buffer, releases are listed under the branches, newest first,
+each with its date, its number of assets, and the reason if it was
+withdrawn.  @kbd{RET} on one opens it.
+
+@menu
+* Publishing a Release::        From the command line.
+* A Release::                   Its notes, assets and changes.
+* Downloading::                 An asset, checked against the release.
+* Withdrawing::                 And reinstating.
+@end menu
+
+@node Publishing a Release
+@section Publishing a Release
+
+Releases are published from the command line, in a clone whose
+@code{origin} (or the remote given with @option{--remote}) is your repo:
+
+@table @code
+@item git ssb release @var{tag} [--title @var{t}] [--notes @var{file}] [--platform @var{p}] @var{file}@dots{}
+Publish a release of @var{tag} with @var{file}s as its assets, and print
+its id.  The notes are the markdown in @var{file}.
+
+@item git ssb release add @var{release} [--platform @var{p}] @var{file}@dots{}
+Add assets to a release, named by its tag or its message id.  Each build
+machine finishes at its own time, so a platform's build can be added
+when it exists.  An asset with the name of an existing one replaces it.
+
+@item git ssb release withdraw @var{release} [--reason @var{text}]
+@itemx git ssb release reinstate @var{release}
+@xref{Withdrawing}.
+
+@item git ssb release list [@var{repo}] [--all]
+List a repo's releases and their assets; @var{repo} is an
+@code{ssb://} URL, a message id or a remote's name, by default
+@code{origin}.  @option{--all} adds releases that do not count
+(@pxref{Whose Word Counts}).
+
+@item git ssb release download @var{repo} [@var{tag}] [--platform @var{p} | --name @var{n} | --all] [--dir @var{d}] [--force]
+@xref{Downloading}.
+@end table
+
+@command{git ssb release} refuses a tag the repo has not published, a
+tag whose local value differs from the published one (push it first),
+and a tag that already has a release.  It checks every file before
+storing any.  Then, as a push does, it stores the files as blobs (one
+over 5@tie{}MB in 4@tie{}MB pieces) and publishes the message last.  An
+interrupted release leaves only blobs nothing names, which blob garbage
+collection removes.
+
+An asset's platform is taken from its file name when that ends in
+@samp{-@var{os}-@var{arch}} before a package extension, as in
+@file{erlbutt-prod-v0.4.0-darwin-arm64.tar.gz}: the lowercased output of
+@command{uname -s} and @command{uname -m}.  @option{--platform} sets it
+for every file given.  An asset with no platform, such as a source
+tarball or a manual, suits every platform.
+
+@node A Release
+@section A Release
+
+@deffn Command ssb-git-release id
+Show release @var{id}, a @code{git-release} message id.  Also what
+@kbd{RET} opens from a repo buffer's release list.
+@end deffn
+
+A release buffer shows its title, tag and date, whether it is withdrawn
+and why, its author, its repo, the commit and tag object it pins, its
+notes, and its assets with their platforms and sizes.  Under
+@samp{Changes} it lists every asset and edit published for it that is
+not simply a current asset: assets a later one replaced, assets and
+edits that do not count, and each withdrawal and reinstatement.
+
+@table @kbd
+@kindex d @r{(release)}
+@item d
+Download the asset at point, or choose one (@code{ssb-git-download-asset}).
+@xref{Downloading}.
+@findex ssb-git-download-asset
+
+@kindex x @r{(release)}
+@item x
+Withdraw the release, or reinstate it if it is withdrawn
+(@code{ssb-git-toggle-withdrawn}).  @xref{Withdrawing}.
+@findex ssb-git-toggle-withdrawn
+
+@kindex w @r{(release)}
+@item w
+Copy the release's message id (@code{ssb-git-copy-release-id}), for
+@command{git ssb release add} and the like.
+@findex ssb-git-copy-release-id
+
+@kindex t @r{(release)}
+@item t
+Open the message at point as a thread, to read or reply to the
+discussion of it (@code{ssb-show-thread}).
+
+@kindex f @r{(release)}
+@item f
+Browse the feed of the author at point (@code{ssb-browse-author-feed}).
+
+@kindex n @r{(release)}
+@kindex p @r{(release)}
+@item n
+@itemx p
+Move to the next or previous change.
+
+@kindex g @r{(release)}
+@item g
+Refresh.
+@end table
+
+@node Downloading
+@section Downloading
+
+@deffn Command ssb-git-download-asset name dir
+Download asset @var{name} of this release into @var{dir}.  It runs
+@command{git ssb release download} in the background, its output in the
+@file{*ssb-git output*} buffer, which is shown if it fails.  A withdrawn
+release is downloaded only after you confirm, with its reason shown.
+@end deffn
+
+From the command line, @command{git ssb release download @var{repo}
+[@var{tag}]} takes the newest release that is not withdrawn when no tag
+is given, and the assets for this machine's platform unless
+@option{--platform}, @option{--name} or @option{--all} says otherwise.
+A withdrawn release named by its tag is refused, with its reason,
+unless @option{--force} is given.
+
+Either way, the node is asked for each piece; any it lacks are asked of
+its peers, and the download waits for them for a time
+(@env{SSB_GIT_BLOB_WAIT}, 60 seconds by default).  The pieces are joined
+and the file's length and sha256 checked against the release before it
+is written.  A file already in place with the same contents is left
+alone; one with different contents is never overwritten.
+
+@node Withdrawing
+@section Withdrawing
+
+A feed cannot delete a release, but it can withdraw one: publish a
+@code{git-release-edit} saying it is withdrawn, optionally with a
+reason.  A withdrawn release is still listed, marked with the reason,
+and downloads ask before taking it.  Reinstating it publishes another
+edit, and clears the reason.  Neither changes the release's notes.
+
+Only the release's author can withdraw it (@pxref{Whose Word Counts}),
+so @kbd{x} works only on your own releases.  From the command line:
+
+@example
+git ssb release withdraw v0.4.0 --reason "data loss on upgrade from v0.3; use v0.4.1"
+git ssb release reinstate v0.4.0
+@end example
+
+Withdrawing does not unpublish anything.  A release whose files contain
+a secret stays published.
+
 @node Composing
 @chapter Composing
 
@@ -532,6 +725,15 @@ A commit added to the repo's @code{HEAD} branch whose message says
 then an issue's id, closes that issue.  Whether it counts follows the
 rule for any state change: so a push by the repo's owner or the issue's
 author.
+
+@item A release
+Counts only when the repo's author published it: the repo id is the id
+of the author's @code{git-repo} message, so it alone fixes whose key may
+release.  Assets added later and withdrawals count only from the
+release's author.  Among those, the later message wins: for an asset,
+per name; for a withdrawal, the latest.  Others' are kept and shown,
+marked ``not counted''.  A release whose repo the node does not hold
+cannot be checked, and does not count.
 
 @item Branches
 Anyone can push.  When pushes conflict, one value becomes the plain
