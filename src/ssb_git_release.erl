@@ -239,9 +239,12 @@ my_release(Peer, Repo, Tag0) ->
 %%   --print notes   its current notes, as published or last edited
 %%   --print reason  why it is withdrawn; nothing if it is not
 %%   --print assets  "<name> <sha256>" per current asset
-%%   --print json    the signed message, {"key", "value"}, its value byte
-%%                   for byte as the node holds it, so the signature can
-%%                   be checked without a node
+%%   --print json    every message that counts for it, as signed: a JSON
+%%                   array of {"key", "value"}, the git-release first, then
+%%                   its counted git-release-asset and git-release-edit
+%%                   messages in feed order — each value byte for byte as
+%%                   the node holds it, so the signatures can be checked
+%%                   without a node (tools/verify-release)
 cmd_show(Ref, F) ->
     Repo = remote_repo(maps:get("--remote", F, "origin")),
     {ok, Peer} = ssb_git_client:connect(),
@@ -262,13 +265,8 @@ cmd_show(Ref, F) ->
             [io:format("~ts ~s~n", [N, H])
              || #{~"name" := N, ~"sha256" := H} <- maps:get(~"assets", R, [])];
         "json" ->
-            case ssb_git_client:call_raw(Peer, [~"get"], [Id]) of
-                {ok, Value} ->
-                    io:put_chars([<<"{\"key\":\"">>, Id, <<"\",\"value\":">>, Value,
-                                  <<"}\n">>]);
-                {error, Reason} ->
-                    fail("get ~s: ~p", [Id, Reason])
-            end;
+            Msgs = [Id | counted_parts(Peer, Id)],
+            io:put_chars(["[\n", lists:join(",\n", [signed(Peer, M) || M <- Msgs]), "\n]\n"]);
         "" ->
             print_release(R),
             case maps:get(~"text", R, null) of
@@ -279,6 +277,29 @@ cmd_show(Ref, F) ->
             fail("--print takes id, notes, reason, assets or json, not ~s", [Other])
     end,
     0.
+
+%% The ids of the asset and edit messages that count for release Id, in
+%% feed order (the release's author's, so by sequence).
+counted_parts(Peer, Id) ->
+    #{} = R = call(Peer, [~"git", ~"release"], [{[{~"id", Id}]}]),
+    Parts = [M || #{~"msg" := M, ~"counted" := true}
+                      <- maps:get(~"all_assets", R, []) ++ maps:get(~"edits", R, []),
+                  M =/= Id],
+    Seq = [{seq(Peer, M), M} || M <- lists:usort(Parts)],
+    [M || {_, M} <- lists:sort(Seq)].
+
+seq(Peer, Id) ->
+    case ssb_git_client:call(Peer, [~"get"], [Id]) of
+        {ok, #{~"sequence" := S}} -> S;
+        _                         -> fail("get ~s: not on this node", [Id])
+    end.
+
+%% {"key": Id, "value": <the value as the node holds it>}.
+signed(Peer, Id) ->
+    case ssb_git_client:call_raw(Peer, [~"get"], [Id]) of
+        {ok, Value} -> [<<"{\"key\":\"">>, Id, <<"\",\"value\":">>, Value, <<"}">>];
+        {error, R}  -> fail("get ~s: ~p", [Id, R])
+    end.
 
 %% A counted release of Repo by tag or id; unlike my_release/3, not
 %% necessarily this feed's.
