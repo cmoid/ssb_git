@@ -56,7 +56,7 @@
 %% pack is the record of what was pushed, and the lists are a summary.
 -module(ssb_git_push).
 
--export([push/3]).
+-export([push/3, store_file/2]).
 
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
@@ -260,6 +260,11 @@ upload(_Peer, none) ->
 upload(Peer, {Pack, Idx}) ->
     [{Kind, [store(Peer, Kind, P) || P <- pieces(Bytes)]}
      || {Kind, Bytes} <- [{pack, Pack}, {idx, Idx}]].
+
+%% Store a whole file the same way, for a release asset: [{Id, Size}],
+%% the pieces in order.  ok, or throws {push_failed, Text}.
+store_file(Peer, Bytes) ->
+    [store(Peer, asset, P) || P <- pieces(Bytes)].
 
 store(Peer, Kind, Bytes) ->
     Id = ssb_git_local:blob_id(Bytes),

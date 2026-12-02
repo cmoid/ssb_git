@@ -31,7 +31,7 @@
 %% git then checks the fetched refs are connected, as after any fetch.
 -module(ssb_git_remote).
 
--export([main/1, parse_url/1]).
+-export([main/1, parse_url/1, fetch_pieces/2]).
 
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
@@ -372,6 +372,21 @@ index_pack(Peer, {Id, Chunks}) ->
         {error, Reason} ->
             err("~s: ~p", [Id, Reason]),
             error
+    end.
+
+%% The blobs Ids, in order, wanting and waiting for any the node lacks:
+%% {ok, [Binary]} or {error, Reason}.  For release downloads.
+fetch_pieces(Peer, Ids) ->
+    case lists:all(fun is_blob/1, Ids) of
+        false ->
+            {error, not_a_blob};
+        true ->
+            {Have, Lacking} = have(Peer, lists:usort(Ids)),
+            Got = Have ++ wait_for(Peer, Lacking),
+            case [B || B <- Ids, not lists:member(B, Got)] of
+                []      -> get_blobs(Peer, Ids, []);
+                Missing -> {error, {not_on_node_or_peers, lists:usort(Missing)}}
+            end
     end.
 
 get_blobs(_Peer, [], Acc) ->

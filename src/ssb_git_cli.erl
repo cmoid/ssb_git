@@ -66,6 +66,8 @@ git_ssb(["name" | Rest]) ->
         {ok, Name, Remote} -> cmd_name(Name, Remote);
         error              -> usage(), 2
     end;
+git_ssb(["release" | Rest]) ->
+    ssb_git_release:main(Rest);
 git_ssb(["dump", File]) ->
     cmd_dump(File);
 git_ssb(["version"]) ->
@@ -254,6 +256,8 @@ usage() ->
               "                                     and add it as a remote here~n"
               "  name <name> [--remote <remote>]    rename your repo (default: origin)~n"
               "  repos [--mine | --author <feed>]   list known repos~n"
+              "  release ...                        publish, list and download releases~n"
+              "                                     (git ssb release help)~n"
               "  dump <file>                        every git message, for tools/fold-diff~n"
               "  version~n"
               "  help~n~n"

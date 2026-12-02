@@ -41,4 +41,5 @@ stop(_State) ->
     plugin_registry:unregister_plugin(ssb_git_repos),
     plugin_registry:unregister_plugin(ssb_git_refs),
     plugin_registry:unregister_plugin(ssb_git_issues),
+    plugin_registry:unregister_plugin(ssb_git_releases),
     ok.

@@ -17,4 +17,5 @@ init([]) ->
     {ok, {{one_for_one, 5, 10},
           [?CHILD(ssb_git_repos, worker),
            ?CHILD(ssb_git_refs, worker),
-           ?CHILD(ssb_git_issues, worker)]}}.
+           ?CHILD(ssb_git_issues, worker),
+           ?CHILD(ssb_git_releases, worker)]}}.
