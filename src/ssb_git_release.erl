@@ -10,6 +10,7 @@
 %%   git ssb release withdraw <release-id|tag> [--reason TEXT]
 %%   git ssb release reinstate <release-id|tag>
 %%   git ssb release list [<repo>] [--all]       <repo>: ssb://%id, %id or a remote
+%%   git ssb release show <release-id|tag> [--print id|notes|reason|assets|json]
 %%   git ssb release download <repo> [<tag>] [--platform P | --name N | --all]
 %%                                           [--dir D] [--force]
 %%
@@ -29,7 +30,7 @@
 -endif.
 
 -define(VALUE_FLAGS, ["--title", "--notes", "--reason", "--platform", "--remote",
-                      "--name", "--dir"]).
+                      "--name", "--dir", "--print"]).
 -define(BOOL_FLAGS, ["--all", "--force"]).
 
 main(Args) ->
@@ -56,12 +57,13 @@ fail(Fmt, Args) ->
 run(["add", Ref | Files], F) when Files =/= [] -> cmd_add(Ref, Files, F);
 run(["withdraw", Ref], F)                      -> cmd_edit(Ref, true, F);
 run(["reinstate", Ref], F)                     -> cmd_edit(Ref, false, F);
+run(["show", Ref], F)                          -> cmd_show(Ref, F);
 run(["list"], F)                               -> cmd_list(none, F);
 run(["list", Repo], F)                         -> cmd_list(Repo, F);
 run(["download", Repo], F)                     -> cmd_download(Repo, none, F);
 run(["download", Repo, Tag], F)                -> cmd_download(Repo, Tag, F);
 run([Cmd | _], _) when Cmd =:= "add"; Cmd =:= "withdraw"; Cmd =:= "reinstate";
-                       Cmd =:= "list"; Cmd =:= "download" ->
+                       Cmd =:= "list"; Cmd =:= "download"; Cmd =:= "show" ->
     throw(usage);
 run(["help"], _)                               -> usage(), 0;
 run([Tag | Files], F)                          -> cmd_release(Tag, Files, F);
@@ -75,7 +77,7 @@ parse([], Pos, Flags) ->
     {ok, lists:reverse(Pos), Flags};
 parse([F, V | Rest], Pos, Flags) when F =:= "--title"; F =:= "--notes"; F =:= "--reason";
                                       F =:= "--platform"; F =:= "--remote";
-                                      F =:= "--name"; F =:= "--dir" ->
+                                      F =:= "--name"; F =:= "--dir"; F =:= "--print" ->
     parse(Rest, Pos, Flags#{F => V});
 parse([F | Rest], Pos, Flags) when F =:= "--all"; F =:= "--force" ->
     parse(Rest, Pos, Flags#{F => true});
@@ -221,6 +223,73 @@ my_release(Peer, Repo, "%" ++ _ = Id0) ->
         {error, Reason}          -> fail("~s: ~p", [Id, Reason])
     end;
 my_release(Peer, Repo, Tag0) ->
+    Tag = tag_name(Tag0),
+    case [R || {_, #{~"tag" := T} = R} <- releases(Peer, Repo), T =:= Tag] of
+        [R | _] -> R;
+        []      -> fail("no release of ~s for tag ~s", [Repo, Tag])
+    end.
+
+%%%===================================================================
+%%% show
+%%%===================================================================
+
+%% One release of the repo --remote points at, for people or for scripts
+%% (erlbutt's scripts/release.sh mirrors releases with it):
+%%   --print id      its message id
+%%   --print notes   its current notes, as published or last edited
+%%   --print reason  why it is withdrawn; nothing if it is not
+%%   --print assets  "<name> <sha256>" per current asset
+%%   --print json    the signed message, {"key", "value"}, its value byte
+%%                   for byte as the node holds it, so the signature can
+%%                   be checked without a node
+cmd_show(Ref, F) ->
+    Repo = remote_repo(maps:get("--remote", F, "origin")),
+    {ok, Peer} = ssb_git_client:connect(),
+    #{~"id" := Id} = R = find_release(Peer, Repo, Ref),
+    case maps:get("--print", F, "") of
+        "id" ->
+            io:format("~s~n", [Id]);
+        "notes" ->
+            io:put_chars(maps:get(~"text", R, <<>>));
+        "reason" ->
+            case R of
+                #{~"withdrawn" := true} ->
+                    io:format("~ts~n", [maps:get(~"reason", R, ~"withdrawn")]);
+                _ ->
+                    ok
+            end;
+        "assets" ->
+            [io:format("~ts ~s~n", [N, H])
+             || #{~"name" := N, ~"sha256" := H} <- maps:get(~"assets", R, [])];
+        "json" ->
+            case ssb_git_client:call_raw(Peer, [~"get"], [Id]) of
+                {ok, Value} ->
+                    io:put_chars([<<"{\"key\":\"">>, Id, <<"\",\"value\":">>, Value,
+                                  <<"}\n">>]);
+                {error, Reason} ->
+                    fail("get ~s: ~p", [Id, Reason])
+            end;
+        "" ->
+            print_release(R),
+            case maps:get(~"text", R, null) of
+                T when is_binary(T) -> io:format("~n~ts~n", [string:trim(T, trailing)]);
+                _                   -> ok
+            end;
+        Other ->
+            fail("--print takes id, notes, reason, assets or json, not ~s", [Other])
+    end,
+    0.
+
+%% A counted release of Repo by tag or id; unlike my_release/3, not
+%% necessarily this feed's.
+find_release(Peer, Repo, "%" ++ _ = Id0) ->
+    Id = list_to_binary(Id0),
+    case ssb_git_client:call(Peer, [~"git", ~"release"], [{[{~"id", Id}]}]) of
+        {ok, #{~"repo" := Repo} = R} -> R;
+        {ok, #{}}                    -> fail("~s is a release of another repo", [Id]);
+        {error, Reason}              -> fail("~s: ~p", [Id, Reason])
+    end;
+find_release(Peer, Repo, Tag0) ->
     Tag = tag_name(Tag0),
     case [R || {_, #{~"tag" := T} = R} <- releases(Peer, Repo), T =:= Tag] of
         [R | _] -> R;
@@ -519,6 +588,7 @@ usage() ->
               "       git ssb release withdraw <release-id|tag> [--reason TEXT]~n"
               "       git ssb release reinstate <release-id|tag>~n"
               "       git ssb release list [<repo>] [--all]~n"
+              "       git ssb release show <release-id|tag> [--print id|notes|reason|assets|json]~n"
               "       git ssb release download <repo> [<tag>] [--platform P | --name N | --all]~n"
               "                                [--dir D] [--force]~n~n"
               "Publishing works on the repo --remote (default origin) points at.~n", []).

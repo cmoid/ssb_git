@@ -20,6 +20,7 @@
 
 -export([connect/0,
          call/3,
+         call_raw/3,
          add_blob/2,
          stream/3,
          stream_each/5,
@@ -64,6 +65,27 @@ call(Peer, Method, Args) ->
                     {error, Msg};
                 Decoded ->
                     Decoded
+            end;
+        Err ->
+            {error, Err}
+    catch
+        exit:Reason -> {error, Reason}
+    end.
+
+%% One async call, the body as the node sent it: {ok, Binary} | {error, R}.
+%% For a message whose signature is to be checked later, the bytes keep
+%% the key order the signature covers; a decoded map would not.
+call_raw(Peer, Method, Args) ->
+    try ssb_peer:rpc_call(Peer, Method, <<"async">>, Args) of
+        {ok, Body} when is_binary(Body) ->
+            case decode(Body) of
+                {ok, #{~"name" := _, ~"message" := Msg, ~"stack" := _} = E}
+                  when map_size(E) =:= 3 ->
+                    {error, Msg};
+                {ok, _} ->
+                    {ok, Body};
+                Err ->
+                    Err
             end;
         Err ->
             {error, Err}

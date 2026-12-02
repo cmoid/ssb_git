@@ -554,6 +554,12 @@ List a repo's releases and their assets; @var{repo} is an
 
 @item git ssb release download @var{repo} [@var{tag}] [--platform @var{p} | --name @var{n} | --all] [--dir @var{d}] [--force]
 @xref{Downloading}.
+
+@item git ssb release show @var{release} [--print id|notes|reason|assets|json]
+Show a release.  With @option{--print}, one thing for a script: its
+message id, its current notes, why it is withdrawn (nothing if it is
+not), @samp{@var{name} @var{sha256}} per current asset, or the message
+as signed, as JSON that a signature check can use without a node.
 @end table
 
 @command{git ssb release} refuses a tag the repo has not published, a
