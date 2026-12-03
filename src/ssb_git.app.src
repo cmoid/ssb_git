@@ -4,7 +4,7 @@
                 "pushes, issues and pull requests, plus the git-remote-ssb "
                 "helper and the git-ssb command.  The node never depends "
                 "on this app."},
-  {vsn, "0.1.0-dev"},
+  {vsn, "0.1.0"},
   {registered, [ssb_git_sup, ssb_git_repos, ssb_git_refs, ssb_git_issues]},
   {mod, {ssb_git_app, []}},
   {applications, [kernel, stdlib, ssb]},
